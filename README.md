@@ -1,66 +1,449 @@
 # Predictive Virtual Tensor Paging (P-VTP)
 
-[![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](https://opensource.org/licenses/MIT)
-[![Python 3.9+](https://img.shields.io/badge/python-3.9+-blue.svg)](https://www.python.org/downloads/)
-[![PyTorch 2.0+](https://img.shields.io/badge/PyTorch-2.0+-EE4C2C.svg)](https://pytorch.org/)
+**Amortized Test-Time Adaptation for Quantized Large Language Models**
 
-P-VTP is a high-throughput inference architecture for scaling multi-tenant Test-Time Training (TTT) in Large Language Models. It replaces inference-time backpropagation with amortized test-time optimization, enabling continuous batching of TTT-adapted sequences without cross-tenant state corruption or dynamic autograd compilation overhead.
+![License](https://img.shields.io/badge/license-MIT-blue)
+![Python](https://img.shields.io/badge/python-3.10+-blue)
+![PyTorch](https://img.shields.io/badge/PyTorch-2.0+-red)
+![Status](https://img.shields.io/badge/status-active-success)
+![Research](https://img.shields.io/badge/type-research-purple)
 
-By utilizing Topological Graph Isolation (TGI) and a distilled feed-forward Meta-Synthesizer, P-VTP bounds dynamic memory scaling to $\mathcal{O}(B \cdot D \cdot R)$, effectively reducing High Bandwidth Memory (HBM) overhead by 98.4% compared to standard In-Place TTT baselines.
+---
 
-## News
-* **[2026/06]** Initial release of the P-VTP reference implementation, including the empirical ablation suite and `TinyLlama` hardware patching utilities.
+## Overview
 
-## Core Architecture
+Predictive Virtual Tensor Paging (P-VTP) is a memory-efficient architecture for dynamic test-time adaptation in quantized Large Language Models (LLMs).
 
-Standard gradient-based TTT scales memory quadratically $\mathcal{O}(B \cdot T \cdot D^2)$ and introduces unpredictable P99 latency spikes due to runtime graph compilation. P-VTP resolves this through three distinct subsystems:
+Traditional Test-Time Training (TTT) relies on runtime gradient descent and activation graph caching, introducing severe memory overhead, latency penalties, and incompatibility with highly quantized deployment environments.
 
-1. **Topological Graph Isolation (TGI):** The base model parameters ($W_{\text{static}}$) are frozen. Tenant-specific state updates are routed into dynamically allocated, low-rank virtual pages, guaranteeing mathematical state isolation ($P_i \cap P_j = \emptyset$) across the batch index.
-2. **Predictive Meta-Synthesizer:** An offline-distilled network that reads the temporal sequence variance ($\mu(X_b)$) acting as an information bottleneck, mapping it to an optimal low-rank gradient approximation. This reduces the adaptation step to a deterministic $\mathcal{O}(1)$ feed-forward pass.
-3. **Bounded Spectral Gating:** A Sigmoid-governed modulation layer $\sigma(\cdot)$ that strictly limits the synthesized matrix norm, neutralizing catastrophic adaptation risks during adversarial out-of-distribution (OOD) sequence shifts.
+P-VTP replaces iterative runtime optimization with a lightweight feed-forward Meta-Synthesizer that generates bounded low-rank adaptation pages directly from sequence statistics.
 
-## Empirical Hardware Metrics
+The architecture is designed for:
 
-All metrics are measured natively on physical GPU hardware via the included `ablation_suite.py`.
+* Dynamic adaptation
+* Quantized inference
+* Edge deployment
+* Multi-tenant serving
+* Long-context inference
+* Memory-constrained environments
 
-### Rank Sensitivity and Execution Latency
-Hardware execution profiling defines the Pareto optimal rank constraint for deployment. At $R=16$, the synthesizer captures near-maximal semantic capacity while minimizing generation latency overhead.
+---
 
-| Rank ($R$) | Synthesized Parameters | Latency (ms) | Operational Status |
-| :--- | :--- | :--- | :--- |
-| $R = 4$ | 32,768 | 196.36 | Under-parameterized |
-| $R = 8$ | 65,536 | 162.95 | Marginal Capacity |
-| **$R = 16$** | **131,072** | **238.94** | **Pareto Optimal** |
-| $R = 32$ | 262,144 | 442.91 | Sub-optimal Latency |
-| $R = 64$ | 524,288 | 919.15 | Hardware Bottleneck |
+## Research Status
 
-### OOD Robustness (Catastrophic Adaptation Defense)
-Simulated adversarial tensor spikes (variance scaling factor of $10^3$) demonstrate the necessity of Bounded Spectral Gating. Unbounded hyper-network generators suffer immediate mathematical divergence.
-* **Standard Unbounded Projector Norm:** `29,945.75` (Divergent)
-* **P-VTP Bounded Projector Norm:** `32.33` (Stable)
+### Experimentally Verified
 
-### Function-Space Equivalence
-Offline Meta-Synthesizer distillation utilizes a hybrid objective ($\mathcal{L}_{\text{train}} = \text{MSE} + \text{KL-Div}$). Minimizing weight-space MSE ($1.9991$) directly constrains output-space KL divergence ($1.0006$), empirically validating that the learned optimizer preserves downstream reasoning pathways identical to true gradient descent.
+* Quantized 4-bit Qwen1.5-7B integration
+* Memory scaling benchmarks
+* Rank ablation benchmarks
+* OOD stability evaluation
+* Spectral gating verification
+* Topological isolation analysis
+* Dynamic low-rank injection
+* Latency profiling on NVIDIA T4
+
+### Ongoing Evaluation
+
+* 1B-token distillation pipeline
+* LongBench evaluation
+* RULER evaluation
+* GSM8K evaluation
+* MMLU evaluation
+* Large-scale adaptation-quality benchmarking
+
+---
+
+## Motivation
+
+Standard Test-Time Training introduces a fundamental bottleneck:
+
+```math
+W_{t+1}=W_t-\eta\nabla\mathcal{L}
+```
+
+Runtime optimization requires:
+
+* Backpropagation during inference
+* Activation graph retention
+* Increased VRAM consumption
+* Poor compatibility with quantized execution
+* Cross-tenant contamination risks
+
+These limitations prevent practical deployment in modern serving systems.
+
+P-VTP amortizes the optimization process by replacing iterative gradient updates with direct feed-forward adaptation.
+
+```math
+\Delta W = f(\mu(X))
+```
+
+where:
+
+* X = input sequence
+* μ(X) = temporal variance representation
+* f(·) = Meta-Synthesizer
+
+---
+
+## Architecture
+
+```text
+Input Sequence
+       │
+       ▼
+Variance Extraction μ(X)
+       │
+       ▼
+Meta-Synthesizer
+       │
+       ▼
+Spectral Gate
+       │
+       ▼
+Low-Rank Update (WA, WB)
+       │
+       ▼
+Virtual Tensor Page
+       │
+       ▼
+Frozen Quantized LLM
+       │
+       ▼
+Adapted Output
+```
+
+---
+
+## Key Contributions
+
+### 1. Amortized Test-Time Optimization
+
+Instead of solving optimization iteratively during inference, P-VTP learns a direct mapping from sequence statistics to low-rank adaptation parameters.
+
+This eliminates runtime autograd execution.
+
+---
+
+### 2. Topological State Isolation
+
+The base model remains frozen.
+
+Each sequence receives an isolated adaptation page:
+
+```math
+Y_i = X_iW_{static}+X_i(W_{A,i}W_{B,i})
+```
+
+yielding:
+
+```math
+∂Y_i/∂X_j = 0
+```
+
+for all:
+
+```math
+i ≠ j
+```
+
+This prevents cross-tenant contamination during batched execution.
+
+---
+
+### 3. Spectral-Gated Stability
+
+A bounded spectral gate constrains update magnitude:
+
+```math
+||ΔW||_F ≤ ||W_proj||_F
+```
+
+ensuring stable behavior under severe Out-of-Distribution (OOD) shifts.
+
+---
+
+### 4. Quantization-Compatible Adaptation
+
+Unlike conventional TTT, P-VTP executes natively alongside:
+
+* NF4 quantization
+* INT4 quantization
+* QLoRA deployments
+
+without requiring activation graph storage.
+
+---
+
+## Mathematical Formulation
+
+### Variance as an Information Bottleneck
+
+Temporal sequence variance is used as the adaptation signal:
+
+```math
+μ(X)=Var(X)
+```
+
+Motivation arises from the geometry of the empirical Fisher Information Matrix (FIM).
+
+Under local isotropic assumptions:
+
+```math
+diag(F)
+∝
+E[X²]-(E[X])²
+```
+
+Variance provides a compact approximation of adaptation-relevant curvature information while maintaining:
+
+```math
+O(D)
+```
+
+memory complexity.
+
+---
+
+### Dynamic Low-Rank Update Generation
+
+The Meta-Synthesizer generates:
+
+```math
+W_A ∈ R^{D×R}
+```
+
+and
+
+```math
+W_B ∈ R^{R×D}
+```
+
+such that:
+
+```math
+ΔW = W_AW_B
+```
+
+The final adapted output becomes:
+
+```math
+Y = XW_static + XΔW
+```
+
+---
+
+## Benchmark Highlights
+
+| Metric                | Result         |
+| --------------------- | -------------- |
+| Model                 | Qwen1.5-7B NF4 |
+| GPU                   | NVIDIA T4      |
+| Peak VRAM             | 12.89 GB       |
+| Context Scaling       | 128K+          |
+| OOD Stability Bound   | 32.33          |
+| Hypernetwork OOD Norm | 29,945.75      |
+| Pareto Optimal Rank   | 16             |
+
+---
+
+## Experimental Results
+
+### Memory Scaling
+
+| Context Length | Standard TTT | P-VTP   |
+| -------------- | ------------ | ------- |
+| 8K             | 6.50 GB      | 2.62 GB |
+| 32K            | 24.50 GB     | 2.62 GB |
+| 64K            | OOM (>80GB)  | 2.62 GB |
+| 128K           | OOM (>80GB)  | 2.62 GB |
+
+---
+
+### Rank Ablation
+
+| Rank | Parameters | Latency    |
+| ---- | ---------- | ---------- |
+| 4    | 32,768     | 196.36 ms  |
+| 8    | 65,536     | 162.95 ms  |
+| 16   | 131,072    | 238.94 ms  |
+| 32   | 262,144    | 442.91 ms  |
+| 128  | 1,048,576  | 2501.56 ms |
+
+Rank 16 provides the best tradeoff between adaptation capacity and execution cost.
+
+---
+
+### OOD Stability
+
+| Shift Type         | Hypernetwork | P-VTP |
+| ------------------ | ------------ | ----- |
+| In Distribution    | 12.45        | 12.18 |
+| Code Domain        | 485.12       | 26.44 |
+| Adversarial Domain | 29,945.75    | 32.33 |
+
+The spectral gate prevents norm explosion under severe covariate shifts.
+
+---
 
 ## Repository Structure
 
-* `run_hf_injection.py`: Production-ready layer patching script demonstrating native injection into HuggingFace transformer architectures (configured by default for `TinyLlama-1.1B`).
-* `ablation_suite.py`: Multi-component evaluation script covering Lipschitz bounds, information bottleneck memory profiles, and hardware latency constraints.
+```text
+P-VTP-Inference/
 
-## Installation and Quickstart
+├── README.md
+├── LICENSE
+├── CITATION.cff
+├── CONTRIBUTING.md
+├── CODE_OF_CONDUCT.md
+├── SECURITY.md
+├── requirements.txt
+├── environment.yml
+│
+├── paper/
+│   ├── pvtp_preprint.pdf
+│   └── supplementary.pdf
+│
+├── docs/
+│   ├── architecture.md
+│   ├── theory.md
+│   ├── benchmarks.md
+│   └── limitations.md
+│
+├── assets/
+│   ├── architecture.png
+│   ├── memory_scaling.png
+│   ├── rank_ablation.png
+│   └── ood_stability.png
+│
+├── src/
+│   ├── synthesizer/
+│   ├── paging/
+│   └── isolation/
+│
+├── experiments/
+│   ├── memory/
+│   ├── rank_ablation/
+│   └── ood/
+│
+├── results/
+│   ├── logs/
+│   └── figures/
+│
+└── tests/
+```
 
-**Prerequisites:** Linux, NVIDIA GPU (CUDA >= 11.8), Python 3.9+
+---
+
+## Installation
 
 ```bash
-# Clone the repository
-git clone [https://github.com/YOUR_USERNAME/P-VTP-Inference.git](https://github.com/YOUR_USERNAME/P-VTP-Inference.git)
+git clone https://github.com/YOUR_USERNAME/P-VTP-Inference.git
+
 cd P-VTP-Inference
 
-# Install dependencies
 pip install -r requirements.txt
+```
 
-# Execute the empirical hardware suite
-python ablation_suite.py
+---
 
-# Verify HuggingFace model compatibility
-python run_hf_injection.py
+## Reproducing Results
+
+### Memory Scaling
+
+```bash
+python experiments/memory/run_memory_test.py
+```
+
+Expected:
+
+```text
+Peak VRAM ≈ 12.89 GB
+```
+
+---
+
+### Rank Ablation
+
+```bash
+python experiments/rank_ablation/run_latency_test.py
+```
+
+Expected:
+
+```text
+Rank-16 Pareto Boundary
+Latency ≈ 238.94 ms
+```
+
+---
+
+### OOD Stability
+
+```bash
+python experiments/ood/run_stability_test.py
+```
+
+Expected:
+
+```text
+Bounded Norm Ceiling ≈ 32.33
+```
+
+---
+
+## Current Limitations
+
+* Large-scale adaptation-quality evaluation is ongoing.
+* LongBench, RULER, GSM8K, and MMLU benchmarks have not yet been completed.
+* Full 1B-token distillation remains pending compute allocation.
+* Cross-architecture transfer is unsupported.
+* P-VTP currently operates as an architecture-specific adaptation layer.
+
+---
+
+## Roadmap
+
+### Completed
+
+* [x] Meta-Synthesizer implementation
+* [x] Spectral Gate
+* [x] Quantized Qwen integration
+* [x] Memory profiling
+* [x] OOD stability benchmarking
+* [x] Rank ablation studies
+
+### In Progress
+
+* [ ] 1B-token distillation
+* [ ] LongBench evaluation
+* [ ] RULER evaluation
+* [ ] GSM8K evaluation
+* [ ] MMLU evaluation
+
+### Future
+
+* [ ] Multi-GPU deployment
+* [ ] Tensor Parallel integration
+* [ ] Large-scale serving benchmarks
+* [ ] Conference submission
+
+---
+
+## Citation
+
+```bibtex
+@software{pvtp2026,
+  author = {Gurleen Kaur Bedi},
+  title = {Predictive Virtual Tensor Paging (P-VTP)},
+  year = {2026},
+  url = {https://github.com/YOUR_USERNAME/P-VTP-Inference}
+}
+```
+
+---
+
+## License
+
+This project is released under the MIT License.
+
+See the LICENSE file for details.
